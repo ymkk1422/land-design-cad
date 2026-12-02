@@ -8,6 +8,8 @@ import { importUnderlayFile, switchPdfPage } from '@/services/underlayImport';
 import { imageCenter, setRotation, setScale, updateUnderlay, applyReferenceLength } from './actions';
 import { pxDist, scaleFromDpi, scaleFromPdf, traceReadings } from '@/engine/underlay/transform';
 import { vertexName } from '@/engine/geometry/polygon';
+import { PreviewActions } from '@/components/property-panel/LandPanel';
+import { currentSite } from '@/engine/export/drawingModel';
 
 const SCALE_METHOD: Record<string, string> = { none: '未設定', reference: '基準寸法', 'pdf-scale': 'PDFの図面縮尺', dpi: '解像度と縮尺' };
 
@@ -39,6 +41,7 @@ export function UnderlayPanel(): JSX.Element {
         ulRotate: `${ui.rotateTarget === 0 ? '水平' : '垂直'}にしたい線（道路境界など）の2点をタップしてください`,
         ulTrace: '敷地の角を順番にタップして頂点を置きます（押したまま動かすと拡大鏡で微調整）',
         ulMeasure: '距離を測る2点をタップしてください',
+        ulShape: 'ドラッグで移動・青丸で回転・頂点で形合わせ',
       }[t],
     );
   };
@@ -268,7 +271,9 @@ export function UnderlayPanel(): JSX.Element {
         </div>
       </Section>
 
-      <Section title="③ 敷地の角に頂点を配置">
+      <ShapeFitSection tool={tool} pickTool={pickTool} scaled={u.scaleMethod !== 'none'} />
+
+      <Section title="④ 下絵の角に頂点を置いて新しく作る">
         <div className="grid grid-cols-2 gap-2">
           <ToolBtn t="ulTrace" testId="ul-trace">
             {tool === 'ulTrace' ? '配置中（タップで追加）' : '頂点を配置する'}
@@ -341,5 +346,32 @@ export function UnderlayPanel(): JSX.Element {
         }}
       />
     </div>
+  );
+}
+
+/** ③ 今の図面を下絵に重ねて形を合わせる（辺の長さは入力値のまま、角度だけを下絵に合わせる） */
+function ShapeFitSection({ tool, pickTool, scaled }: { tool: string; pickTool: (t: UnderlayTool) => void; scaled: boolean }): JSX.Element {
+  const doc = useProject((x) => x.doc)!;
+  const site = currentSite(doc);
+  const preview = !site && doc.solution?.preview && doc.solution.preview.points.length >= 3 ? doc.solution.preview : null;
+  const n = doc.land.vertexCount;
+  const freeAngles = doc.land.angles.filter((a) => a === null).length;
+  return (
+    <Section title="③ 今の図面を下絵に重ねて形を合わせる">
+      <p className="text-[12px] leading-relaxed text-neutral-600">
+        辺の長さは「土地」タブで入力した値のまま、角度を下絵に合わせます。図面を<b>ドラッグで移動</b>、<b>青い丸で回転</b>して下絵に重ね、ずれている角は<b>青い頂点をドラッグ</b>して下絵の角に合わせてください。
+      </p>
+      <Btn active={tool === 'ulShape'} onClick={() => pickTool('ulShape')} testId="ul-shape" className="mt-2 w-full" variant={tool === 'ulShape' ? undefined : 'primary'}>
+        {tool === 'ulShape' ? '合わせ中（もう一度押すと終了）' : '図面を下絵に合わせる'}
+      </Btn>
+      {!scaled && <p className="mt-1 text-[12px] text-amber-800">下絵の縮尺が合っていないと形が重なりません。先に①で縮尺を合わせてください。</p>}
+      {site && doc.solution?.status !== 'underdetermined' && (
+        <p className="mt-2 text-[12px] text-neutral-600" data-testid="shape-fixed-note">
+          今の寸法（{n}辺{doc.land.diagonals.length ? `＋対角線${doc.land.diagonals.length}本` : ''}
+          {freeAngles < n ? `＋角度${n - freeAngles}か所` : ''}）で形が決まっているため、動かせるのは位置と向きだけです。角度を下絵に合わせたいときは、土地タブで対角線や角度を消してください。
+        </p>
+      )}
+      {preview && <PreviewActions preview={preview} />}
+    </Section>
   );
 }

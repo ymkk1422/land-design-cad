@@ -115,3 +115,48 @@ describe('トレースから作図', () => {
     });
   });
 });
+
+import { moveDrawingOverUnderlay, fitRigid, type ViewState } from '@/engine/underlay/transform';
+describe('図面を下絵の上で動かす', () => {
+  // 画面座標（DrawingCanvas と同じ式）
+  const screen = (v: ViewState, w: { x: number; y: number }) => {
+    const r = (v.rot * Math.PI) / 180;
+    const dx = w.x - v.cx, dy = -w.y - v.cy;
+    return { x: 200 + v.s * (dx * Math.cos(r) - dy * Math.sin(r)), y: 150 + v.s * (dx * Math.sin(r) + dy * Math.cos(r)) };
+  };
+  const M = (phi: number, P: { x: number; y: number }, T: { x: number; y: number }) => (w: { x: number; y: number }) => {
+    const f = (phi * Math.PI) / 180;
+    const x = w.x - P.x, y = w.y - P.y;
+    return { x: P.x + x * Math.cos(f) - y * Math.sin(f) + T.x, y: P.y + x * Math.sin(f) + y * Math.cos(f) + T.y };
+  };
+  const cases: [number, { x: number; y: number }, { x: number; y: number }, ViewState][] = [
+    [0, { x: 0, y: 0 }, { x: 3, y: -2 }, { cx: 10, cy: -7, s: 20, rot: 0 }],
+    [27, { x: 8, y: 5 }, { x: 0, y: 0 }, { cx: 10, cy: -7, s: 20, rot: 0 }],
+    [-63.5, { x: -4, y: 12 }, { x: 1.5, y: 2.5 }, { cx: 3, cy: 2, s: 7, rot: 35 }],
+  ];
+  it.each(cases)('回転%s°：下絵は画面上で動かず、図面は指定どおりに動く', (phi, P, T, view) => {
+    const u = { scale: 0.02, rotation: 12, tx: 4, ty: -3 };
+    const r = moveDrawingOverUnderlay(u, view, phi, P, T);
+    const u2 = { ...u, ...r.underlay };
+    for (const px of [{ u: 0, v: 0 }, { u: 800, v: 120 }, { u: 300, v: 900 }]) {
+      const a = screen(view, pxToWorld(u, px));
+      const b = screen(r.view, pxToWorld(u2, px));
+      expect(b.x).toBeCloseTo(a.x, 6);
+      expect(b.y).toBeCloseTo(a.y, 6);
+    }
+    const move = M(phi, P, T);
+    for (const d of [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 13, y: 9 }]) {
+      const want = screen(view, move(d));
+      const got = screen(r.view, d);
+      expect(got.x).toBeCloseTo(want.x, 6);
+      expect(got.y).toBeCloseTo(want.y, 6);
+    }
+  });
+  it('剛体の当てはめ：回転・移動した同じ形を正確に重ねる', () => {
+    const src = [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 18, y: 14 }, { x: -1, y: 15 }];
+    const m = M(33, { x: 0, y: 0 }, { x: 5, y: -7 });
+    const r = fitRigid(src, src.map(m));
+    expect(r.max).toBeLessThan(1e-9);
+    expect((r.theta * 180) / Math.PI).toBeCloseTo(33, 9);
+  });
+});

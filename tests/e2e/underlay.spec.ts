@@ -223,3 +223,145 @@ test('画像以外のファイルは中身で判定して拒否', async ({ page 
   await expect(page.getByTestId('underlay-error')).toContainText('PDF・PNG・JPEG');
   await expect(page.getByTestId('underlay-image')).toHaveCount(0);
 });
+
+// 変形地の写真（80px/m）：A(0,0) B(20,0) C(17.5,13) D(1.5,15.5)
+const IRR = [{ u: 200, v: 1350 }, { u: 1800, v: 1350 }, { u: 1600, v: 310 }, { u: 320, v: 110 }];
+const IRR_SIDES = ['20', '13.2382', '16.1941', '15.5724'];
+const IRR_ANGLES = [84.4725, 79.1145, 109.7662, 86.6469];
+
+async function drag(page: Page, info: TestInfo, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+  const steps = 12;
+  if (!isMobile(info)) {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    for (let k = 1; k <= steps; k++) await page.mouse.move(from.x + ((to.x - from.x) * k) / steps, from.y + ((to.y - from.y) * k) / steps);
+    await page.mouse.up();
+    return;
+  }
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: string, p?: { x: number; y: number }): Promise<unknown> => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [{ x: p.x, y: p.y, id: 0, radiusX: 4, radiusY: 4, force: 1 }] : [] } as never);
+  await send('touchStart', from);
+  for (let k = 1; k <= steps; k++) await send('touchMove', { x: from.x + ((to.x - from.x) * k) / steps, y: from.y + ((to.y - from.y) * k) / steps });
+  await send('touchEnd');
+  await cdp.detach();
+}
+async function centerOf(page: Page, testId: string): Promise<{ x: number; y: number }> {
+  const b = (await page.getByTestId(testId).boundingBox())!;
+  return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+}
+
+test('今の図面を下絵に重ね、移動・頂点ドラッグで形を合わせる（辺の長さは入力値のまま）', async ({ page }, info) => {
+  await importFile(page, info, 'survey-irregular.png');
+  // 縮尺：A–B = 20m
+  await press(page, info, 'ul-calibrate');
+  await press(page, info, 'zoom-fit');
+  await settle(page);
+  for (const p of [IRR[0], IRR[1]]) {
+    const s = await screenOf(page, p);
+    await tapAt(page, info, s.x, s.y);
+  }
+  await keypadType(page, info, '20');
+
+  // 土地タブ：辺の長さを入力し、対角線を消す（角度は未入力 → 仮の形）
+  await press(page, info, isMobile(info) ? 'mtab-land' : 'tab-land');
+  for (let i = 0; i < 4; i++) {
+    if (isMobile(info)) {
+      await press(page, info, `side-${i}`);
+      await press(page, info, 'kp-clear');
+      await keypadType(page, info, IRR_SIDES[i]);
+    } else {
+      await page.getByTestId(`side-${i}`).fill(IRR_SIDES[i]);
+      await page.getByTestId(`side-${i}`).press('Enter');
+    }
+  }
+  await press(page, info, 'land-tab-diagonals');
+  const del = page.getByTitle('対角線を削除');
+  if (isMobile(info)) await del.tap();
+  else await del.click();
+  await expect(page.getByTestId('solve-status')).toHaveAttribute('data-status', 'underdetermined');
+
+  // 下絵タブ → 図面を下絵に合わせる
+  await press(page, info, isMobile(info) ? 'mtab-underlay' : 'tab-underlay');
+  await press(page, info, 'ul-shape');
+  await expect(page.getByTestId('shape-tools')).toBeVisible();
+  await press(page, info, 'zoom-fit');
+  await settle(page);
+  const imgBefore = await page.getByTestId('underlay-image').boundingBox();
+  await page.screenshot({ path: `/tmp/shots/shape-0-${info.project.name}.png` });
+
+  // ① 図面全体をドラッグして、A を写真の A に重ねる（写真は動かない）
+  const a0 = await centerOf(page, 'shape-vertex-A');
+  const c0 = await centerOf(page, 'shape-vertex-C');
+  const pa = await screenOf(page, IRR[0]);
+  const grab = { x: (a0.x + c0.x) / 2, y: (a0.y + c0.y) / 2 };
+  await drag(page, info, grab, { x: grab.x + pa.x - a0.x, y: grab.y + pa.y - a0.y });
+  await page.waitForTimeout(200);
+  const imgAfter = await page.getByTestId('underlay-image').boundingBox();
+  expect(Math.abs(imgAfter!.x - imgBefore!.x)).toBeLessThan(1);
+  expect(Math.abs(imgAfter!.y - imgBefore!.y)).toBeLessThan(1);
+  const a1 = await centerOf(page, 'shape-vertex-A');
+  expect(Math.hypot(a1.x - pa.x, a1.y - pa.y)).toBeLessThan(3);
+
+  // ② 頂点 C・D を写真の角へドラッグ → 入力した辺の長さのまま、角度が写真に合う
+  for (const [name, k] of [['C', 2], ['D', 3]] as const) {
+    const from = await centerOf(page, `shape-vertex-${name}`);
+    const to = await screenOf(page, IRR[k]);
+    await drag(page, info, from, to);
+    await page.waitForTimeout(300);
+  }
+  await page.screenshot({ path: `/tmp/shots/shape-1-${info.project.name}.png` });
+  const px = (await page.getByTestId('underlay-image').boundingBox())!.width / 2000; // 画面px / 画像px
+  for (const [k, name] of ['A', 'B', 'C', 'D'].entries()) {
+    const h = await centerOf(page, `shape-vertex-${name}`);
+    const t = await screenOf(page, IRR[k]);
+    // 写真の角との差：画像上 0.25m（20px）未満
+    const err = Math.hypot(h.x - t.x, h.y - t.y) / px;
+    console.log(`[${info.project.name}] 頂点${name} 写真とのずれ ${(err / 80).toFixed(3)}m`);
+    expect(err, name).toBeLessThan(20);
+  }
+
+  // ③ 確定すると角度が入力欄に入り、形が確定する（辺は入力値のまま）
+  await press(page, info, 'underlay-tool-done');
+  await ensurePanel(page, info);
+  await press(page, info, 'accept-preview');
+  await press(page, info, isMobile(info) ? 'mtab-land' : 'tab-land');
+  await expect(page.getByTestId('solve-status')).toHaveAttribute('data-status', 'exact');
+  await press(page, info, 'land-tab-sides');
+  await expect(page.getByTestId('side-1')).toHaveValue('13.2382');
+  await press(page, info, 'land-tab-angles');
+  for (let i = 0; i < 4; i++) {
+    const v = await page.getByTestId(`angle-${i}`).inputValue();
+    const d = v.match(/^(\d+)°(\d+)′([\d.]+)″/);
+    const deg = d ? Number(d[1]) + Number(d[2]) / 60 + Number(d[3]) / 3600 : Number(v);
+    expect(Math.abs(deg - IRR_ANGLES[i]), `角${'ABCD'[i]} ${v}`).toBeLessThan(0.6);
+  }
+});
+
+test('形合わせ：青い丸で図面だけを回転（写真は動かない）・元に戻せる', async ({ page }, info) => {
+  await importFile(page, info, 'survey.png');
+  await press(page, info, 'ul-shape');
+  await press(page, info, 'zoom-fit');
+  await settle(page);
+  const img0 = (await page.getByTestId('underlay-image').boundingBox())!;
+  const b0 = await centerOf(page, 'shape-vertex-B');
+  const r = await centerOf(page, 'shape-rotate');
+  await drag(page, info, r, { x: r.x + 60, y: r.y + 10 });
+  await page.waitForTimeout(200);
+  const img1 = (await page.getByTestId('underlay-image').boundingBox())!;
+  expect(Math.abs(img1.x - img0.x) + Math.abs(img1.y - img0.y) + Math.abs(img1.width - img0.width)).toBeLessThan(1.5);
+  const b1 = await centerOf(page, 'shape-vertex-B');
+  expect(Math.hypot(b1.x - b0.x, b1.y - b0.y)).toBeGreaterThan(10);
+  // 元に戻す：図面の位置が戻る（下絵の配置が戻り、視点は全体表示で確認）
+  await press(page, info, 'underlay-tool-done');
+  await press(page, info, 'undo');
+  await ensurePanel(page, info);
+  await press(page, info, 'ul-shape');
+  await press(page, info, 'zoom-fit');
+  await settle(page);
+  const b2 = await centerOf(page, 'shape-vertex-B');
+  const img2 = (await page.getByTestId('underlay-image').boundingBox())!;
+  // 全体表示後の写真上での B の位置が、回転前と同じ
+  const rel = (b: { x: number; y: number }, im: { x: number; y: number; width: number; height: number }) => ({ u: (b.x - im.x) / im.width, v: (b.y - im.y) / im.height });
+  const q0 = rel(b0, img0), q2 = rel(b2, img2);
+  expect(Math.abs(q0.u - q2.u) + Math.abs(q0.v - q2.v)).toBeLessThan(0.01);
+});

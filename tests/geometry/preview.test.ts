@@ -97,3 +97,24 @@ describe('頂点の回る向き', () => {
     expect(migrateProject(JSON.parse(JSON.stringify({ ...d, land: { ...d.land, order: 'weird' } }))).land.order).toBeUndefined();
   });
 });
+
+describe('形の目安（下絵に合わせた形）', () => {
+  const TRUE = [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 17.5, y: 13 }, { x: 1.5, y: 15.5 }];
+  const sides = TRUE.map((_, i) => side(TRUE, i));
+  it('辺の長さは入力値のまま、角度は目安の形（回転・移動していても）に合う', () => {
+    const f = (35 * Math.PI) / 180;
+    // 目安：本当の形を回転・移動し、角を少しずらしたもの（写真から指で合わせた程度の誤差）
+    const guide = TRUE.map((p, i) => ({ x: 7 + p.x * Math.cos(f) - p.y * Math.sin(f) + (i === 2 ? 0.15 : 0), y: -3 + p.x * Math.sin(f) + p.y * Math.cos(f) - (i === 3 ? 0.1 : 0) }));
+    const s = solveLand({ ...rect(), sides }, { hint: guide });
+    expect(s.status).toBe('underdetermined');
+    const p = s.preview!;
+    expect(p.kind).toBe('auto');
+    sides.forEach((L, i) => expect(side(p.points, i)).toBeCloseTo(L, 6));
+    const want = interiorAngles(TRUE);
+    interiorAngles(p.points).forEach((a, i) => expect(Math.abs(a - want[i])).toBeLessThan(0.6));
+  });
+  it('目安が無ければ従来どおり直角寄り', () => {
+    const p = solveLand({ ...rect(), sides: [20, 15, 20, 15] }).preview!;
+    interiorAngles(p.points).forEach((a) => expect(a).toBeCloseTo(90, 4));
+  });
+});

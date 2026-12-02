@@ -463,7 +463,7 @@ function StartGuide({ pts, n, cw }: { pts: Vec2[] | null; n: number; cw: boolean
 }
 
 /** 仮の形のときの操作（自動調整した形の確定・合わない寸法の修正） */
-function PreviewActions({ preview }: { preview: SitePreview }): JSX.Element {
+export function PreviewActions({ preview }: { preview: SitePreview }): JSX.Element {
   const doc = useProject((x) => x.doc)!;
   const setLand = useProject((x) => x.setLand);
   const land = doc.land;

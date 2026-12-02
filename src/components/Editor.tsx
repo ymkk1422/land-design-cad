@@ -448,7 +448,7 @@ function UnderlayBanner(): JSX.Element | null {
   if (!isUnderlayTool(tool)) return null;
   const msg =
     status ??
-    { ulMove: '下絵をドラッグして移動', ulCalibrate: '基準寸法の2点をタップ', ulRotate: '水平・垂直にする線の2点をタップ', ulTrace: '敷地の角を順にタップ', ulMeasure: '測る2点をタップ' }[tool];
+    { ulMove: '下絵をドラッグして移動', ulCalibrate: '基準寸法の2点をタップ', ulRotate: '水平・垂直にする線の2点をタップ', ulTrace: '敷地の角を順にタップ', ulMeasure: '測る2点をタップ', ulShape: 'ドラッグで移動・青丸で回転・頂点で形合わせ' }[tool];
   return (
     // 案内文はタップを透過（下の図面に点を置ける）。完了ボタンだけが反応する
     <div className="pointer-events-none absolute inset-x-2 top-2 z-10 mx-auto flex h-12 max-w-[520px] items-center gap-2 rounded-2xl bg-[#d9480f]/90 pl-3 pr-1.5 text-[14px] text-white shadow-lg" data-testid="underlay-banner">

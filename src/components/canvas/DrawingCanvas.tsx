@@ -17,6 +17,7 @@ import { placeUnderlayPoint } from '@/components/underlay/actions';
 import { keepPivot, pxDist, pxToWorld, worldToPx } from '@/engine/underlay/transform';
 import { useUnderlayUi } from '@/stores/underlayUi';
 import { useLandUi } from '@/stores/landUi';
+import { fitRigid, moveDrawingOverUnderlay } from '@/engine/underlay/transform';
 
 interface View {
   cx: number;
@@ -248,12 +249,30 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
     | { type: 'ulpoint'; px: PxPoint }
     | { type: 'uldrag'; ref: string; moved: boolean }
     | { type: 'ulmove'; start: Vec2; base: UnderlayMeta; moved: boolean }
+    | { type: 'shapeMove'; start: Vec2; view: View; base: UnderlayMeta; moved: boolean }
+    | { type: 'shapeRot'; center: Vec2; a0: number; view: View; base: UnderlayMeta; moved: boolean }
+    | { type: 'shapeV'; idx: number; base: Vec2[]; moved: boolean; screen0: Vec2 }
     | null
   >(null);
   // ルーペ（指の下を拡大表示：下絵上の点を正確に置くため）
   const [loupe, setLoupe] = useState<{ x: number; y: number } | null>(null);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [rotLabel, setRotLabel] = useState<{ x: number; y: number; text: string } | null>(null);
+  // 形合わせ：頂点をドラッグ中の形（指を離すと、入力した辺の長さを保ったままこの形に近づける）
+  const [shapeDrag, setShapeDrag] = useState<Vec2[] | null>(null);
+  const dragIdx = useRef(-1);
+  /** 指定の視点での 画面→実寸 変換（ドラッグ中に視点自体を動かすため、開始時の視点で計算する） */
+  const worldIn = (v: View, sx: number, sy: number): Vec2 => {
+    const dx = (sx - size.w / 2) / v.s;
+    const dy = (sy - size.h / 2) / v.s;
+    const r = (-v.rot * Math.PI) / 180;
+    return { x: v.cx + dx * Math.cos(r) - dy * Math.sin(r), y: -(v.cy + dx * Math.sin(r) + dy * Math.cos(r)) };
+  };
+  const screenIn = (v: View, w: Vec2): Vec2 => {
+    const r = (v.rot * Math.PI) / 180;
+    const dx = w.x - v.cx, dy = -w.y - v.cy;
+    return { x: size.w / 2 + v.s * (dx * Math.cos(r) - dy * Math.sin(r)), y: size.h / 2 + v.s * (dx * Math.sin(r) + dy * Math.cos(r)) };
+  };
   const clearLong = (): void => {
     if (longPress.current) clearTimeout(longPress.current);
     longPress.current = null;
@@ -288,12 +307,73 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
     const g = gesture.current;
     if (g && (g.type === 'move' || g.type === 'rotate' || g.type === 'vertex') && (('moved' in g && g.moved) || g.type === 'vertex')) st.cancelLive();
     if (g && (g.type === 'uldrag' || g.type === 'ulmove')) st.cancelLive();
+    if (g && (g.type === 'shapeMove' || g.type === 'shapeRot')) {
+      st.cancelLive();
+      setView(g.view);
+    }
+    if (g?.type === 'shapeV') setShapeDrag(null);
     setLoupe(null);
     setRotLabel(null);
     clearLong();
     const [a, b] = [...pointers.current.values()];
-    gesture.current = { type: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), mid0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view };
+    const baseView = g && (g.type === 'shapeMove' || g.type === 'shapeRot') ? g.view : view;
+    gesture.current = { type: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y), mid0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view: baseView };
   };
+
+  /**
+   * 頂点をドラッグした形（目安）に図面を合わせる。
+   * 入力した辺の長さ・角度・対角線はそのまま。未入力の角度だけを目安の形に近づけて解き直し、
+   * 解いた形を目安の位置に重ねる（図面は下絵の上で動き、下絵は画面上で止まったまま）。
+   */
+  const fitShapeToGuide = (guide: Vec2[]): void => {
+    const d0 = useProject.getState().doc;
+    if (!d0) return;
+    const solution = solveLand(d0.land, { hint: guide });
+    const pts = solution.candidates[0]?.points ?? solution.preview?.points ?? null;
+    let nextView: View | null = null;
+    let nextUl: Pick<UnderlayMeta, 'rotation' | 'tx' | 'ty'> | null = null;
+    let guideInDrawing = guide;
+    if (pts && pts.length === guide.length && d0.underlay) {
+      const f = fitRigid(pts, guide);
+      const r = moveDrawingOverUnderlay(d0.underlay, view, (f.theta * 180) / Math.PI, { x: 0, y: 0 }, { x: f.tx, y: f.ty });
+      nextView = r.view;
+      nextUl = r.underlay;
+      // 目安の形も図面と同じ座標に移す（次に別の頂点を動かすとき、合わせ済みの頂点の位置を保つ）
+      const c = Math.cos(-f.theta), s = Math.sin(-f.theta);
+      guideInDrawing = guide.map((q) => ({ x: c * (q.x - f.tx) - s * (q.y - f.ty), y: s * (q.x - f.tx) + c * (q.y - f.ty) }));
+    }
+    const fixed = !!solution.candidates.length && solution.status !== 'inconsistent';
+    st.commit('形を下絵に合わせる', (d) => ({
+      ...d,
+      solution,
+      selectedCandidate: 0,
+      shapeHint: guideInDrawing,
+      underlay: d.underlay && nextUl ? { ...d.underlay, ...nextUl } : d.underlay,
+    }));
+    if (nextView) {
+      userMoved.current = true;
+      setView(nextView);
+    }
+    useUnderlayUi
+      .getState()
+      .setStatus(
+        fixed
+          ? '寸法で形が決まっているため、位置と向きだけ合わせました'
+          : '形を合わせました（辺の長さは入力値のまま）',
+      );
+  };
+
+  // 形合わせの回転ハンドル（図面の上側）
+  const shapeRotHandle = useMemo(() => {
+    if (st.tool !== 'ulShape' || !drawSite) return null;
+    const c = { x: drawSite.reduce((a, q) => a + q.x, 0) / drawSite.length, y: drawSite.reduce((a, q) => a + q.y, 0) / drawSite.length };
+    // 画面上で図面の上端より 44px 上（画面の回転を考慮）
+    const top = Math.min(...drawSite.map((q) => screenIn(view, q).y));
+    const cs = screenIn(view, c);
+    const h = worldIn(view, cs.x, top - 44);
+    return { c, h };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st.tool, drawSite, view, size]);
 
   const onPointerDown = (e: React.PointerEvent): void => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -317,6 +397,26 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
 
     // ---- 下絵ツール ----
     const ul = doc.underlay;
+    if (ul && st.tool === 'ulShape') {
+      // 形合わせ：頂点＝形を合わせる／回転ハンドル＝図面を回す／それ以外＝図面を動かす（下絵は画面上で止まったまま）
+      if (hit === 'shapev' && drawSite && !st.locked) {
+        // 目安の形：前回までに合わせた頂点の位置（shapeHint）を引き継ぎ、今回動かす頂点だけを置き換える
+        const h = doc.shapeHint;
+        const base = h && h.length === drawSite.length && h.every((q) => q && Number.isFinite(q.x) && Number.isFinite(q.y)) ? h : drawSite;
+        gesture.current = { type: 'shapeV', idx: Number(id), base, moved: false, screen0: p };
+        setLoupe(p);
+        return;
+      }
+      if (hit === 'shaperot' && shapeRotHandle) {
+        const c = screenIn(view, shapeRotHandle.c);
+        st.beginLive('図面の回転');
+        gesture.current = { type: 'shapeRot', center: shapeRotHandle.c, a0: Math.atan2(p.y - c.y, p.x - c.x), view, base: ul, moved: false };
+        return;
+      }
+      st.beginLive('図面の移動');
+      gesture.current = { type: 'shapeMove', start: p, view, base: ul, moved: false };
+      return;
+    }
     if (ul && isUnderlayTool(st.tool)) {
       if (ul.locked) return;
       if (st.tool === 'ulMove') {
@@ -455,6 +555,39 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
       });
       return;
     }
+    if (g.type === 'shapeMove') {
+      if (!g.moved && Math.hypot(p.x - g.start.x, p.y - g.start.y) < 4) return;
+      g.moved = true;
+      userMoved.current = true;
+      const a = worldIn(g.view, g.start.x, g.start.y);
+      const b = worldIn(g.view, p.x, p.y);
+      const r = moveDrawingOverUnderlay(g.base, g.view, 0, { x: 0, y: 0 }, { x: b.x - a.x, y: b.y - a.y });
+      st.live((d) => (d.underlay ? { ...d, underlay: { ...d.underlay, ...r.underlay } } : d));
+      setView(r.view);
+      return;
+    }
+    if (g.type === 'shapeRot') {
+      const c = screenIn(g.view, g.center);
+      let phi = -((Math.atan2(p.y - c.y, p.x - c.x) - g.a0) * 180) / Math.PI;
+      phi = ((((phi + 180) % 360) + 360) % 360) - 180;
+      phi = Math.round(phi * 10) / 10; // 0.1°刻み
+      g.moved = true;
+      userMoved.current = true;
+      const r = moveDrawingOverUnderlay(g.base, g.view, phi, g.center, { x: 0, y: 0 });
+      st.live((d) => (d.underlay ? { ...d, underlay: { ...d.underlay, ...r.underlay } } : d));
+      setView(r.view);
+      setRotLabel({ x: p.x, y: p.y - 44, text: `${phi > 0 ? '+' : ''}${phi.toFixed(1)}°` });
+      return;
+    }
+    if (g.type === 'shapeV') {
+      if (!g.moved && Math.hypot(p.x - g.screen0.x, p.y - g.screen0.y) < 6) return;
+      g.moved = true;
+      const w = toWorld(p.x, p.y);
+      setShapeDrag(g.base.map((q, i) => (i === g.idx ? w : q)));
+      dragIdx.current = g.idx;
+      setLoupe(p);
+      return;
+    }
     if (g.type === 'ulmove') {
       const w = toWorld(p.x, p.y);
       g.moved = true;
@@ -569,6 +702,11 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
     if (pointers.current.size > 0) return;
     if (e.type === 'pointercancel') {
       if (g && (g.type === 'move' || g.type === 'rotate' || g.type === 'vertex' || g.type === 'uldrag' || g.type === 'ulmove')) st.cancelLive();
+      if (g && (g.type === 'shapeMove' || g.type === 'shapeRot')) {
+        st.cancelLive();
+        setView(g.view);
+      }
+      setShapeDrag(null);
       gesture.current = null;
       setRotLabel(null);
       setLoupe(null);
@@ -578,6 +716,21 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
       setLoupe(null);
       if (e.type !== 'pointercancel') placeUnderlayPoint(g.px);
       gesture.current = null;
+      return;
+    }
+    if (g?.type === 'shapeMove' || g?.type === 'shapeRot') {
+      if (g.moved) st.endLive();
+      else st.cancelLive();
+      setRotLabel(null);
+      gesture.current = null;
+      return;
+    }
+    if (g?.type === 'shapeV') {
+      setLoupe(null);
+      gesture.current = null;
+      const guide = shapeDrag;
+      setShapeDrag(null);
+      if (g.moved && guide) fitShapeToGuide(guide);
       return;
     }
     if (g?.type === 'uldrag' || g?.type === 'ulmove') {
@@ -732,6 +885,39 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
               />
             ))}
           {doc.underlay && <UnderlayOverlay u={doc.underlay} s={view.s} />}
+          {st.tool === 'ulShape' && drawSite && (
+            <g data-testid="shape-tools">
+              {shapeDrag && (
+                <polygon
+                  points={shapeDrag.map((q) => `${q.x},${-q.y}`).join(' ')}
+                  fill="rgba(29,78,216,0.08)"
+                  stroke="#1d4ed8"
+                  strokeWidth={2 / view.s}
+                  strokeDasharray={`${6 / view.s} ${4 / view.s}`}
+                  pointerEvents="none"
+                />
+              )}
+              {shapeRotHandle && (
+                <>
+                  <line x1={shapeRotHandle.c.x} y1={-shapeRotHandle.c.y} x2={shapeRotHandle.h.x} y2={-shapeRotHandle.h.y} stroke="#1d4ed8" strokeWidth={1.5 / view.s} strokeDasharray={`${4 / view.s} ${3 / view.s}`} pointerEvents="none" />
+                  <circle cx={shapeRotHandle.c.x} cy={-shapeRotHandle.c.y} r={3.5 / view.s} fill="#1d4ed8" pointerEvents="none" />
+                  <circle cx={shapeRotHandle.h.x} cy={-shapeRotHandle.h.y} r={24 / view.s} fill="#ffffff" fillOpacity={0.01} data-hit="shaperot" data-id="r" data-testid="shape-rotate" pointerEvents="all" />
+                  <circle cx={shapeRotHandle.h.x} cy={-shapeRotHandle.h.y} r={13 / view.s} fill="#ffffff" stroke="#1d4ed8" strokeWidth={2 / view.s} pointerEvents="none" />
+                  <path d={`M ${shapeRotHandle.h.x - 5 / view.s} ${-shapeRotHandle.h.y + 2 / view.s} a ${5 / view.s} ${5 / view.s} 0 1 1 ${5 / view.s} ${4 / view.s}`} fill="none" stroke="#1d4ed8" strokeWidth={1.8 / view.s} pointerEvents="none" />
+                </>
+              )}
+              {drawSite.map((q0, i) => {
+                const q = shapeDrag && i === dragIdx.current ? shapeDrag[i] : q0;
+                return (
+                <g key={`sv${i}`}>
+                  {/* 指で掴みやすいよう当たり判定は 24px */}
+                  <circle cx={q.x} cy={-q.y} r={24 / view.s} fill="#ffffff" fillOpacity={0.01} data-hit="shapev" data-id={String(i)} data-testid={`shape-vertex-${vertexName(i)}`} pointerEvents="all" style={{ cursor: 'move' }} />
+                  <circle cx={q.x} cy={-q.y} r={10 / view.s} fill="#1d4ed8" fillOpacity={0.85} stroke="#fff" strokeWidth={2 / view.s} pointerEvents="none" />
+                </g>
+                );
+              })}
+            </g>
+          )}
           {rotHandle && !isUnderlayTool(st.tool) && (
             <g data-testid="rotate-handle-group">
               <line x1={rotHandle.c.x} y1={-rotHandle.c.y} x2={rotHandle.h.x} y2={-rotHandle.h.y} stroke="#e4002b" strokeWidth={1.5 / view.s} strokeDasharray={`${4 / view.s} ${3 / view.s}`} pointerEvents="none" />
@@ -767,7 +953,7 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
           <span className="font-mono">{niceM}m</span>
         </div>
       </div>
-      {!site && !(focus && size.h < 460) && (
+      {!site && !(focus && size.h < 460) && !isUnderlayTool(st.tool) && (
         <div
           className={`pointer-events-none absolute inset-x-4 top-12 mx-auto max-w-md rounded-md border px-3 py-1.5 text-[12px] leading-snug shadow-sm ${preview?.kind === 'mismatch' ? 'border-signal bg-red-50/95 text-signal' : 'border-amber-300 bg-amber-50/95 text-amber-900'}`}
           data-testid="preview-banner"

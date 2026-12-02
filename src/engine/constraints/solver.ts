@@ -5,6 +5,7 @@
 // - 残差で厳密解／近似解（測量誤差内）／矛盾を区別
 import type { ConstraintResidual, LandInput, SitePreview, SolutionCandidate, SolveResult, Vec2 } from '@/types';
 import {
+  interiorAngles,
   deg,
   dist,
   interiorAngleAt,
@@ -349,6 +350,7 @@ export function constraintSummary(land: LandInput): { count: number; required: n
 }
 
 export function solveLand(land: LandInput, opts: SolveOptions = {}): SolveResult {
+  opts = { ...opts, hint: gaugeHint(opts.hint ?? null, land) };
   const n = land.vertexCount;
   const solvedAt = new Date().toISOString();
   const errors = validateLandInput(land);
@@ -604,7 +606,8 @@ export function autoPreview(land: LandInput, ccw: boolean, lengthScale: number, 
   let best: { p: SitePreview; soft: number; key: string } | null = null;
   for (const r of removals) {
     if (Date.now() - t0 > 900) break;
-    const q = autoPreviewCore(r.land, ccw, lengthScale, meanSide, hint ?? first.preview.points);
+    // 合わない寸法の特定では、直前の形（合わない寸法を含んだ形）を目安にせず、自然な形（直角寄り）で調べる
+    const q = autoPreviewCore(r.land, ccw, lengthScale, meanSide, null);
     if (!q || q.preview.kind !== 'auto') continue;
     if (!best || q.soft < best.soft) best = { p: q.preview, soft: q.soft, key: r.key };
   }
@@ -630,7 +633,11 @@ function autoPreviewCore(land: LandInput, ccw: boolean, lengthScale: number, mea
   const ref = ((n - 2) * 180) / n;
   const autoAngles = land.angles.map((a, i) => (a === null ? i : -1)).filter((i) => i >= 0);
   const autoSides = land.sides.map((v, i) => (v === null ? i : -1)).filter((i) => i >= 0);
-  const filled: LandInput = { ...land, sides: land.sides.map((v) => v ?? meanSide), angles: land.angles.map((a) => a ?? ref) };
+  // 未入力の角・辺の目安：形の目安（下絵に合わせた形・直前の形）があればその角度と長さ、無ければ正多角形の角（四角形なら直角）
+  const guide = hint && hint.length === n && hint.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)) && !isSelfIntersecting(hint) && Math.abs(signedArea(hint)) > 1e-9 ? hint : null;
+  const gAng = guide ? interiorAngles(guide) : null;
+  const gLen = guide ? guide.map((p, i) => Math.hypot(guide[(i + 1) % n].x - p.x, guide[(i + 1) % n].y - p.y)) : null;
+  const filled: LandInput = { ...land, sides: land.sides.map((v, i) => v ?? gLen?.[i] ?? meanSide), angles: land.angles.map((a, i) => a ?? gAng?.[i] ?? ref) };
   const hard = buildRows(land, lengthScale, ccw).rows;
   const all = buildRows(filled, lengthScale, ccw).rows;
   const sideLbl = new Set(autoSides.map((i) => `${vertexName(i)}${vertexName((i + 1) % n)}`));
@@ -642,7 +649,23 @@ function autoPreviewCore(land: LandInput, ccw: boolean, lengthScale: number, mea
       return { r: e.r * w, actual: e.actual, grad: e.grad.map(([k, v]) => [k, v * w] as [number, number]) };
     },
   });
-  const soft = all.filter((r) => (r.kind === 'side' && sideLbl.has(r.label)) || (r.kind === 'angle' && angLbl.has(r.label))).map((r) => weight(r, r.kind === 'side' ? 0.05 : 0.2));
+  let soft = all.filter((r) => (r.kind === 'side' && sideLbl.has(r.label)) || (r.kind === 'angle' && angLbl.has(r.label))).map((r) => weight(r, r.kind === 'side' ? 0.05 : 0.2));
+  if (guide) {
+    // 形の目安がある場合：目安の頂点どうしの距離（対角方向）に近づける。
+    // 角度だけを合わせるより、目安の頂点の位置そのものに近い形になる（回転・移動には依存しない）
+    const have = new Set(land.diagonals.map((d) => `${Math.min(d.a, d.b)}-${Math.max(d.a, d.b)}`));
+    const pairs: { id: string; a: number; b: number; length: number }[] = [];
+    for (let a = 0; a < n; a++)
+      for (let b = a + 2; b < n; b++) {
+        if (a === 0 && b === n - 1) continue;
+        if (have.has(`${a}-${b}`)) continue;
+        pairs.push({ id: `g${a}-${b}`, a, b, length: Math.hypot(guide[a].x - guide[b].x, guide[a].y - guide[b].y) });
+      }
+    const gRows = buildRows({ ...filled, diagonals: pairs, angles: new Array(n).fill(null), coords: new Array(n).fill(null) }, lengthScale, ccw).rows.filter((r) => r.kind === 'diagonal');
+    // 対角方向の距離が無い三角形などは角度の目安だけで決まる
+    soft = [...all.filter((r) => r.kind === 'side' && sideLbl.has(r.label)).map((r) => weight(r, 0.05)), ...gRows.map((r) => weight(r, 0.3))];
+    if (!gRows.length) soft.push(...all.filter((r) => r.kind === 'angle' && angLbl.has(r.label)).map((r) => weight(r, 0.2)));
+  }
   const stage1 = [...hard, ...soft];
   const rand = mulberry32(777);
   const starts: number[][] = [];
@@ -702,3 +725,19 @@ export function landFromPoints(pts: Vec2[], prev: LandInput): LandInput {
 }
 
 const round6 = (v: number): number => Math.round(v * 1e6) / 1e6;
+
+
+/**
+ * 形の目安（ヒント）を、ソルバーの基準（A を原点、AB を +x 方向）に合わせる。
+ * 下絵に合わせて回した・動かした形を目安にしても、初期値として使えるようにする。
+ * 座標を入力している場合は座標が基準なので、そのまま使う。
+ */
+function gaugeHint(hint: Vec2[] | null, land: LandInput): Vec2[] | null {
+  if (!hint || hint.length !== land.vertexCount || !hint.every((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return null;
+  if (land.coords.some(Boolean)) return hint;
+  const A = hint[0], B = hint[1];
+  const L = Math.hypot(B.x - A.x, B.y - A.y);
+  if (L < 1e-9) return hint;
+  const c = (B.x - A.x) / L, s = -(B.y - A.y) / L; // AB の向きを打ち消す回転
+  return hint.map((p) => ({ x: c * (p.x - A.x) - s * (p.y - A.y), y: s * (p.x - A.x) + c * (p.y - A.y) }));
+}

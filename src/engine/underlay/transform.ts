@@ -172,3 +172,56 @@ export function newUnderlay(p: { originalAssetId: string; displayAssetId: string
     measure: [],
   };
 }
+
+/** 画面の視点（表示空間 (x, −y) での中心・倍率・回転[度]） */
+export interface ViewState {
+  cx: number;
+  cy: number;
+  s: number;
+  rot: number;
+}
+
+/**
+ * 図面を下絵の上で動かす（下絵は画面上で止まったまま、図面だけが動いて見える）。
+ * 図面（敷地・駐車枠など）の座標は変えず、下絵の配置と画面の視点を逆向きに動かす。
+ * 動かし方：点 P を中心に反時計回りに phiDeg 回転し、T だけ平行移動（実寸座標）。
+ */
+export function moveDrawingOverUnderlay(
+  u: Pick<UnderlayMeta, 'rotation' | 'tx' | 'ty'>,
+  view: ViewState,
+  phiDeg: number,
+  P: Vec2,
+  T: Vec2,
+): { underlay: Pick<UnderlayMeta, 'rotation' | 'tx' | 'ty'>; view: ViewState } {
+  const f = rad(phiDeg);
+  const c = Math.cos(f), s = Math.sin(f);
+  // 下絵：逆変換 M⁻¹(w) = R(−φ)(w − P − T) + P
+  const dx = u.tx - P.x - T.x, dy = u.ty - P.y - T.y;
+  const underlay = { rotation: u.rotation - phiDeg, tx: P.x + c * dx + s * dy, ty: P.y - s * dx + c * dy };
+  // 視点：view' = view ∘ M（表示空間では y が反転するため回転の向きが逆になる）
+  const DP = { x: P.x, y: -P.y };
+  const q = { x: DP.x + T.x - view.cx, y: DP.y - T.y - view.cy };
+  const nv = { ...view, rot: view.rot - phiDeg, cx: DP.x - (c * q.x - s * q.y), cy: DP.y - (s * q.x + c * q.y) };
+  return { underlay, view: nv };
+}
+
+/** 剛体の当てはめ（回転＋平行移動、拡大縮小なし）：src を dst に最も近づける */
+export function fitRigid(src: Vec2[], dst: Vec2[]): { theta: number; tx: number; ty: number; max: number } {
+  const n = src.length;
+  const cs = { x: src.reduce((a, p) => a + p.x, 0) / n, y: src.reduce((a, p) => a + p.y, 0) / n };
+  const cd = { x: dst.reduce((a, p) => a + p.x, 0) / n, y: dst.reduce((a, p) => a + p.y, 0) / n };
+  let sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) {
+    const a = { x: src[i].x - cs.x, y: src[i].y - cs.y };
+    const b = { x: dst[i].x - cd.x, y: dst[i].y - cd.y };
+    sxx += a.x * b.x + a.y * b.y;
+    sxy += a.x * b.y - a.y * b.x;
+  }
+  const theta = Math.atan2(sxy, sxx);
+  const c = Math.cos(theta), s = Math.sin(theta);
+  const tx = cd.x - (c * cs.x - s * cs.y);
+  const ty = cd.y - (s * cs.x + c * cs.y);
+  let max = 0;
+  for (let i = 0; i < n; i++) max = Math.max(max, dist({ x: tx + c * src[i].x - s * src[i].y, y: ty + s * src[i].x + c * src[i].y }, dst[i]));
+  return { theta, tx, ty, max };
+}

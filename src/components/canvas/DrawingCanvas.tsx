@@ -17,6 +17,7 @@ import { placeUnderlayPoint } from '@/components/underlay/actions';
 import { keepPivot, pxDist, pxToWorld, worldToPx } from '@/engine/underlay/transform';
 import { useUnderlayUi } from '@/stores/underlayUi';
 import { useLandUi } from '@/stores/landUi';
+import { useObjectsUi } from '@/stores/objectsUi';
 import { fitRigid, moveDrawingOverUnderlay } from '@/engine/underlay/transform';
 
 interface View {
@@ -26,20 +27,7 @@ interface View {
   rot: number; // 度
 }
 
-const OBSTACLE_DEFAULT: Record<string, { w: number; h: number }> = {
-  building: { w: 8, h: 6 },
-  pole: { w: 0.4, h: 0.4 },
-  tree: { w: 2, h: 2 },
-  sign: { w: 2, h: 0.4 },
-  fence: { w: 10, h: 0.15 },
-  retainingWall: { w: 10, h: 0.3 },
-  waterway: { w: 10, h: 1 },
-  gutter: { w: 10, h: 0.3 },
-  planting: { w: 4, h: 1 },
-  structure: { w: 3, h: 3 },
-  setback: { w: 10, h: 2 },
-  noParking: { w: 5, h: 5 },
-};
+
 const ELEMENT_DEFAULT: Record<SiteElementKind, { w: number; h: number }> = {
   arrow: { w: 4, h: 1 },
   wheelStop: { w: 1.6, h: 0.15 },
@@ -673,7 +661,7 @@ export function DrawingCanvas({ problems }: { problems: Set<string> }): JSX.Elem
       st.select('stall', [sid]);
     } else if (st.tool === 'addObstacle') {
       const k = st.addKind as ObstacleKind;
-      const dim = OBSTACLE_DEFAULT[k] ?? { w: 3, h: 3 };
+      const dim = useObjectsUi.getState().sizeOf(k); // 障害物パネルで設定した大きさ
       const oid = newId('o');
       st.commit('障害物の追加', (d) => ({ ...d, obstacles: [...d.obstacles, { id: oid, kind: k, cx: sx, cy: sy, w: dim.w, h: dim.h, angle: ang }] }));
       st.select('obstacle', [oid]);

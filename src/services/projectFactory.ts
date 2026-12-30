@@ -108,7 +108,7 @@ const str = (v: unknown, def: string, max = 200): string => (typeof v === 'strin
 const arr = (v: unknown, max = 5000): unknown[] => (Array.isArray(v) ? v.slice(0, max) : []);
 const pt = (v: unknown): Vec2 | null => (isObj(v) && fin(v.x) && fin(v.y) ? { x: v.x, y: v.y } : null);
 const rectOk = (o: Record<string, unknown>): boolean => fin(o.cx) && fin(o.cy) && fin(o.w) && fin(o.h) && (o.w as number) > 0 && (o.h as number) > 0 && fin(o.angle);
-const OBST: ObstacleKind[] = ['building', 'pole', 'tree', 'sign', 'fence', 'retainingWall', 'waterway', 'gutter', 'planting', 'structure', 'setback', 'noParking'];
+const OBST: ObstacleKind[] = ['column', 'building', 'pole', 'tree', 'sign', 'fence', 'retainingWall', 'waterway', 'gutter', 'planting', 'structure', 'setback', 'noParking'];
 const ELEM: SiteElementKind[] = ['arrow', 'wheelStop', 'turningSpace', 'gate', 'pedestrianPath'];
 
 export function sanitizeLand(raw: unknown): LandInput {

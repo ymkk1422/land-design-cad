@@ -7,6 +7,7 @@ import { Btn, LengthInput, NumInput, Section, Select, cx } from '@/components/ui
 import { OBSTACLE_STYLE, ELEMENT_NAMES, currentSite } from '@/engine/export/drawingModel';
 import { vertexName, dist, centroid } from '@/engine/geometry/polygon';
 import { newId } from '@/engine/parking-optimizer/stallOps';
+import { useObjectsUi } from '@/stores/objectsUi';
 
 export function ObjectsPanel(): JSX.Element {
   const doc = useProject((s) => s.doc)!;
@@ -96,7 +97,10 @@ export function ObjectsPanel(): JSX.Element {
             </Btn>
           ))}
         </div>
-        <p className="mt-1 text-[12px] text-neutral-500">種類を選んで図面をタップすると配置します。</p>
+        {tool === 'addObstacle' && addKind ? <PlaceSize kind={addKind} unit={unit} /> : null}
+        <p className="mt-1 text-[12px] text-neutral-500">
+          種類を選んで図面をタップすると配置します。柱などを同じ間隔で並べるには、置いた柱をタップして「選択」タブの「同じ間隔で並べる」を使います。
+        </p>
         <ObjectList doc={doc} kind="obstacle" selIds={selIds} />
       </Section>
 
@@ -147,6 +151,22 @@ export function RectEditor({ shape, onChange, unit, wLabel = '幅', hLabel = '�
       <LengthInput label={wLabel} unit={unit} value={shape.w} allowEmpty={false} min={0.05} onChange={(v) => v !== null && onChange({ w: v })} testId="sel-w" />
       <LengthInput label={hLabel} unit={unit} value={shape.h} allowEmpty={false} min={0.05} onChange={(v) => v !== null && onChange({ h: v })} testId="sel-h" />
       <NumInput label="角度" value={shape.angle} suffix="°" digits={3} onChange={(v) => v !== null && onChange({ angle: v })} testId="sel-angle" className="col-span-2" />
+    </div>
+  );
+}
+
+/** これから置く障害物の大きさ（種類ごとに記憶） */
+function PlaceSize({ kind, unit }: { kind: string; unit: ProjectDoc['display']['unit'] }): JSX.Element {
+  const size = useObjectsUi((x) => x.sizes[kind]) ?? useObjectsUi.getState().sizeOf(kind);
+  const setSize = useObjectsUi((x) => x.setSize);
+  const isCol = kind === 'column' || kind === 'pole';
+  return (
+    <div className="mt-2 rounded-md border border-teal/40 bg-teal-light/40 p-2" data-testid="place-size">
+      <div className="text-[12px] font-bold">置く大きさ（{OBSTACLE_STYLE[kind]?.name}）</div>
+      <div className="mt-1 grid grid-cols-2 gap-2">
+        <LengthInput label={isCol ? '横' : '幅'} unit={unit} value={size.w} allowEmpty={false} min={0.05} onChange={(v) => v !== null && setSize(kind, { w: v })} testId="place-w" />
+        <LengthInput label={isCol ? '縦' : '奥行'} unit={unit} value={size.h} allowEmpty={false} min={0.05} onChange={(v) => v !== null && setSize(kind, { h: v })} testId="place-h" />
+      </div>
     </div>
   );
 }

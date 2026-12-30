@@ -146,6 +146,7 @@ export interface Aisle extends RectShape {
 
 export type ObstacleKind =
   | 'building'
+  | 'column'
   | 'pole'
   | 'tree'
   | 'sign'

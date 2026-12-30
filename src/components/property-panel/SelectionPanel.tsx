@@ -10,6 +10,8 @@ import { currentSite, OBSTACLE_STYLE } from '@/engine/export/drawingModel';
 import { vertexName } from '@/engine/geometry/polygon';
 import { moveVertexLand } from '@/engine/constraints/vertexEdit';
 import { deleteSelection } from '@/components/selectionActions';
+import { arrayObstacles, extendPattern, type PatternResult } from '@/engine/layout/obstaclePattern';
+import type { ProjectDoc } from '@/types';
 
 export function SelectionPanel(): JSX.Element {
   const doc = useProject((s) => s.doc)!;
@@ -163,6 +165,78 @@ export function SelectionPanel(): JSX.Element {
           削除
         </Btn>
       </div>
+      {selKind === 'obstacle' && <PatternTools doc={doc} seed={one as Obstacle} />}
     </Section>
+  );
+}
+
+/** 同じ間隔で並べる（間隔・本数を指定／置いた柱の間隔を読み取って敷地全体に） */
+function PatternTools({ doc, seed }: { doc: ProjectDoc; seed: Obstacle }): JSX.Element {
+  const { commit, select, locked } = useProject();
+  const unit = doc.display.unit;
+  const [dx, setDx] = useState<number | null>(6);
+  const [nx, setNx] = useState<number | null>(3);
+  const [dy, setDy] = useState<number | null>(0);
+  const [ny, setNy] = useState<number | null>(1);
+  const [fill, setFill] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const site = currentSite(doc);
+  const apply = (r: PatternResult, label: string): void => {
+    if (!r.added.length) {
+      setMsg(r.message);
+      return;
+    }
+    const ids = r.added.map(() => newId('o'));
+    commit(label, (d) => ({ ...d, obstacles: [...d.obstacles, ...r.added.map((o, i) => ({ ...o, id: ids[i] }))] }));
+    setMsg(`${r.message.replace('追加します', '追加しました')}${r.skipped ? `（敷地外・重なり ${r.skipped}か所は除外）` : ''}。元に戻す（↶）で取り消せます。`);
+    select('obstacle', [seed.id]);
+  };
+  const preview = arrayObstacles(seed, { dx: dx ?? 0, nx: nx ?? 1, dy: dy ?? 0, ny: ny ?? 1, fill: fill ? 'both' : false }, site, doc.obstacles);
+  const mates = doc.obstacles.filter((o) => o.id !== seed.id && o.kind === seed.kind && Math.abs(o.w - seed.w) < 0.011 && Math.abs(o.h - seed.h) < 0.011).length;
+  return (
+    <div className="mt-4 border-t border-neutral-200 pt-3" data-testid="pattern-tools">
+      <div className="text-[13px] font-bold">同じ間隔で並べる</div>
+      <div className="mt-2 rounded-md border border-neutral-200 p-2">
+        <div className="text-[12px] font-bold">置いた柱の間隔を読み取って並べる</div>
+        <p className="mt-0.5 text-[12px] text-neutral-600">
+          同じ大きさの柱を間隔をあけて2本置くと、その間隔で敷地の端まで並べます。縦方向にも置いた3本（L字）なら格子状に敷地全体へ並べます。
+          {mates === 0 ? ' 今は同じ大きさの柱がこの1本だけです。' : ` 同じ大きさの柱：ほかに${mates}本。`}
+        </p>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <Btn variant="primary" disabled={locked} testId="pattern-grid" onClick={() => apply(extendPattern(seed, doc.obstacles, site, 'grid'), '柱を同じ間隔で並べる')}>
+            敷地全体に並べる
+          </Btn>
+          <Btn disabled={locked} testId="pattern-line" onClick={() => apply(extendPattern(seed, doc.obstacles, site, 'line'), '柱を同じ間隔で1列に並べる')}>
+            1列だけ並べる
+          </Btn>
+        </div>
+      </div>
+      <div className="mt-2 rounded-md border border-neutral-200 p-2">
+        <div className="text-[12px] font-bold">間隔と本数を指定して並べる</div>
+        <p className="mt-0.5 text-[12px] text-neutral-600">選んだ柱を起点に、柱の向きに沿って並べます（間隔は柱の中心から中心まで）。</p>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <LengthInput label="横間隔" unit={unit} value={dx} min={0} onChange={setDx} testId="pattern-dx" />
+          <div className={fill ? 'pointer-events-none opacity-40' : undefined}>
+            <NumInput label="横本数" value={nx} digits={0} onChange={(v) => setNx(v === null ? null : Math.max(1, Math.min(200, Math.round(v))))} testId="pattern-nx" keypadMode="integer" />
+          </div>
+          <LengthInput label="縦間隔" unit={unit} value={dy} min={0} onChange={setDy} testId="pattern-dy" />
+          <div className={fill ? 'pointer-events-none opacity-40' : undefined}>
+            <NumInput label="縦本数" value={ny} digits={0} onChange={(v) => setNy(v === null ? null : Math.max(1, Math.min(200, Math.round(v))))} testId="pattern-ny" keypadMode="integer" />
+          </div>
+        </div>
+        <label className="mt-2 flex min-h-[40px] items-center gap-2 text-[13px]">
+          <input type="checkbox" className="h-5 w-5" checked={fill} onChange={(e) => setFill(e.target.checked)} data-testid="pattern-fill" />
+          本数を決めず、敷地に入るだけ並べる（前後・左右の両方向）
+        </label>
+        <Btn className="mt-1 w-full" disabled={locked || !preview.added.length} testId="pattern-array" onClick={() => apply(preview, '柱を等間隔で並べる')}>
+          {preview.added.length ? `並べる（${preview.added.length}本追加）` : '並べる'}
+        </Btn>
+      </div>
+      {msg && (
+        <p className="mt-2 rounded-md bg-teal-light/50 px-2 py-1.5 text-[12px] text-ink" data-testid="pattern-msg" role="status">
+          {msg}
+        </p>
+      )}
+    </div>
   );
 }

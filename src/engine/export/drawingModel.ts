@@ -42,6 +42,7 @@ const flip = (p: Vec2): Vec2 => ({ x: p.x, y: -p.y });
 
 export const OBSTACLE_STYLE: Record<string, { name: string; fill: string; stroke: string }> = {
   building: { name: '建物', fill: '#d9d4c7', stroke: '#5b5647' },
+  column: { name: '柱', fill: '#8d9096', stroke: '#2b2d31' },
   pole: { name: '電柱', fill: '#3d3d3d', stroke: '#111' },
   tree: { name: '樹木', fill: '#9cc79a', stroke: '#3c7a3a' },
   sign: { name: '看板', fill: '#f2d16b', stroke: '#8a6d12' },
@@ -185,6 +186,15 @@ export function buildModel(doc: ProjectDoc, o: ModelOptions): Prim[] {
       const st = OBSTACLE_STYLE[ob.kind] ?? OBSTACLE_STYLE.structure;
       const c = rectCorners(ob).map(flip);
       const sel = o.highlight?.has(ob.id);
+      if (ob.kind === 'column') {
+        // 柱：矩形＋対角線（建築図面の柱の表記）
+        prims.push({ t: 'poly', pts: c, fill: cad ? '#ffffff' : st.fill, stroke: sel ? '#e4002b' : st.stroke, sw: lw * (sel ? 2 : 1.2), layer: 'obstacle', id: ob.id });
+        prims.push({ t: 'line', a: c[0], b: c[2], stroke: st.stroke, sw: lw * 0.8, layer: 'obstacle' });
+        prims.push({ t: 'line', a: c[1], b: c[3], stroke: st.stroke, sw: lw * 0.8, layer: 'obstacle' });
+        // 小さい柱は「柱」の文字を省く（並べたときに文字で埋まらないように）。ラベルを付けた場合は表示
+        if (ob.label || Math.min(ob.w, ob.h) >= 1.2) prims.push({ t: 'text', p: flip({ x: ob.cx, y: ob.cy }), text: ob.label || st.name, size: 10 * u, fill: '#333', anchor: 'middle', halo: true, layer: 'obstacle' });
+        continue;
+      }
       if (ob.kind === 'pole' || ob.kind === 'tree') {
         prims.push({ t: 'circle', c: flip({ x: ob.cx, y: ob.cy }), r: Math.max(ob.w, ob.h) / 2, fill: cad ? 'none' : st.fill, stroke: sel ? '#e4002b' : st.stroke, sw: lw * (sel ? 2 : 1), layer: 'obstacle', id: ob.id });
       } else {
